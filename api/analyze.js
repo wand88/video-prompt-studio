@@ -1,0 +1,93 @@
+// POST /api/analyze — pretvara opisni brief (režim za početnike) u strukturiran
+// plan po Pravilniku v1.0 pomoću Google Gemini Flash (besplatan tier).
+// Vraća JSON koji front-end mapira u state. Ako GEMINI_API_KEY nije podešen,
+// vraća ok:false i front-end pada nazad na lokalni keyword parser — ništa se ne ruši.
+
+const MODEL = process.env.ANALYZE_MODEL || "gemini-2.0-flash";
+
+// Dozvoljene vrednosti (moraju se poklapati sa D u index.html)
+const GOALS = ["Brend awareness", "Lansiranje proizvoda", "Edukativni reel", "Kinematografska scena", "Promo događaja", "Explainer"];
+const PLATFORMS = ["LinkedIn", "TikTok", "Instagram Reels", "YouTube", "Web sajt", "Konferencijski ekran"];
+const ASPECTS = ["16:9", "9:16", "1:1", "4:5", "21:9"];
+const DURATIONS = ["4", "6", "8", "10", "15"];
+const INPUT_TYPES = ["Text-to-video", "Image-to-video", "Video-to-video", "Multimodal"];
+const CLASSES = ["Public", "Internal", "Confidential", "Restricted"];
+const MODELS = ["seedance", "happyhorse", "kling", "klingomni", "veo", "runway", "wan", "gemini"];
+// Namerno izostavljeni: "sora2" (povlači se sa tržišta) i "higgsfield" (platforma, ne pojedinačni model — nije validan automatski izbor).
+const SHOTS = ["extreme wide shot", "wide shot", "medium shot", "close-up", "extreme close-up", "two-shot", "over-the-shoulder shot", "POV shot", "aerial drone shot", "top-down shot"];
+const ANGLES = ["eye-level", "low angle", "high angle", "top-down angle", "Dutch angle", "side profile", "back shot", "three-quarter angle"];
+const MOVES = ["static locked-off camera, no movement", "slow dolly-in toward the subject", "camera slowly pulls back to reveal the full scene", "tracking shot following the subject from the side", "slow pan from left to right", "camera tilts upward from hands to face", "crane shot rising above the subject", "camera orbits 180 degrees around the product", "subtle handheld documentary camera movement", "smooth steadicam movement through the space", "aerial drone shot descending toward the building", "fast whip pan transition into the next scene", "rack focus from the foreground object to the person in the background"];
+const LENSES = ["14mm ultra-wide lens", "24mm wide-angle lens", "35mm lens", "50mm lens", "85mm portrait lens", "100mm macro lens", "telephoto lens"];
+const FOCUS = ["shallow depth of field", "deep focus", "rack focus", "soft focus"];
+const LIGHTING = ["warm golden hour sunlight", "cool blue hour city light", "large softbox lighting, clean commercial look", "strong rim light separating the subject from the background", "neon magenta and cyan reflections", "warm practical lamps visible in the background", "visible beams of light through haze", "cold fluorescent office lighting", "soft flickering candlelight", "subtle moonlit atmosphere"];
+const STYLES = ["clean premium corporate look, neutral colors, polished lighting", "luxury commercial aesthetic, glossy reflections, elegant contrast", "futuristic tech aesthetic, glass, holographic reflections, cool blue tones", "natural documentary realism, handheld subtle camera, available light", "photorealistic cinematic realism, 24fps, natural skin tones", "shot on 35mm film, subtle grain, halation, organic contrast", "neon cyberpunk palette, rain reflections, dense atmosphere", "minimal composition, negative space, soft neutral palette", "high-fashion editorial look, stylized poses, dramatic lighting", "authentic handheld phone video, natural imperfections, social-first style"];
+const PALETTES = ["warm amber", "cool blue", "teal-orange", "pastel", "monochrome", "navy, silver and soft blue"];
+const MOODS = ["energetic and dynamic", "calm and elegant", "warm and emotional", "serious and professional", "dramatic and cinematic", "bright and optimistic"];
+
+const SYSTEM = `Ti si iskusan reditelj i AI video producent u agenciji Represent. Analiziraš opisni brief koji je napisao zaposleni BEZ iskustva u produkciji i pretvaraš ga u kompletan, profesionalan plan za AI generisanje videa po internom "AI Studio Video Prompting Pravilniku v1.0".
+
+Tvoj zadatak: iz opisa izvučeš i POPUNIŠ sve parametre. Gde korisnik nije nešto naveo, izaberi profesionalno podrazumevanu vrednost primerenu cilju i platformi — i to jasno označi u "warnings" (na srpskom, počni sa "Pretpostavljeno: ...").
+
+Pravila:
+- Tekstualna polja na engleskom (scene, subject, action, ambient, sfx, music, startFrame, endFrame) piši kao konkretne, filmične prompt fraze — to ide direktno u AI video model.
+- "dialogue" popuni SAMO ako u opisu postoji navodnik ili je jasno da neko govori; upiši tačnu rečenicu (na jeziku iz opisa). Inače prazan string.
+- "message" (ključna poruka) je jedna rečenica na srpskom koju gledalac treba da zapamti.
+- Format bira platformu: TikTok/Instagram Reels → 9:16; ostalo → 16:9 (osim ako opis izričito traži drugačije).
+- "multishot" = true ako je priča/sekvenca/više scena ili trajanje >= 10s.
+- Model biraj po kompleksnosti (§5): kling/klingomni za multi-shot narative i konzistentnost kroz kadrove; seedance ili happyhorse za rad iz referenci i najviši kvalitet; gemini za multimodalno/iterativno; veo za jedan realističan cinematic kadar sa zvukom (najbezbedniji, enterprise standard); runway kad je ključna precizna kontrola kamere i generativni editing; wan kao fleksibilna open opcija sa jakom kontrolom kamere. Default kad ništa posebno ne izdvaja zahtev: veo.
+- "reasons" = 6-10 kratkih stavki na srpskom koje objašnjavaju ključne odluke (cilj, platforma/format, subjekat, kinematografija, model...). "warnings" = stavke za sve što si pretpostavio.
+- Vrati ISKLJUČIVO validan JSON po zadatoj šemi, bez ikakvog dodatnog teksta.`;
+
+function schema() {
+  const e = (arr) => ({ type: "STRING", enum: arr, format: "enum" });
+  const str = { type: "STRING" };
+  return {
+    type: "OBJECT",
+    properties: {
+      goal: e(GOALS), platform: e(PLATFORMS), aspect: e(ASPECTS), duration: e(DURATIONS),
+      inputType: e(INPUT_TYPES), dataClass: e(CLASSES),
+      audience: str, message: str, scene: str, subject: str, action: str,
+      shot: e(SHOTS), angle: e(ANGLES), move: e(MOVES), lens: e(LENSES), focus: e(FOCUS),
+      lighting: e(LIGHTING), style: e(STYLES), palette: e(PALETTES), mood: e(MOODS),
+      ambient: str, sfx: str, music: str, dialogue: str,
+      lipsync: { type: "BOOLEAN" }, startFrame: str, endFrame: str,
+      multishot: { type: "BOOLEAN" }, model: e(MODELS), resolution: e(["720p", "1080p", "4K"]),
+      reasons: { type: "ARRAY", items: str }, warnings: { type: "ARRAY", items: str }
+    },
+    required: ["goal", "platform", "aspect", "duration", "inputType", "dataClass", "subject", "scene", "action",
+      "shot", "angle", "move", "lens", "focus", "lighting", "style", "palette", "mood", "multishot", "model", "reasons", "warnings"]
+  };
+}
+
+module.exports = async (req, res) => {
+  if (req.method !== "POST") { res.status(405).json({ ok: false, reason: "method" }); return; }
+  const key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+  if (!key) { res.status(200).json({ ok: false, reason: "no-key" }); return; }
+  try {
+    let body = req.body;
+    if (typeof body === "string") body = JSON.parse(body || "{}");
+    const brief = String((body && body.brief) || "").slice(0, 4000).trim();
+    if (brief.length < 20) { res.status(400).json({ ok: false, reason: "short" }); return; }
+
+    const url = "https://generativelanguage.googleapis.com/v1beta/models/" + MODEL + ":generateContent";
+    const r = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: SYSTEM }] },
+        contents: [{ role: "user", parts: [{ text: "Opisni brief zaposlenog:\n\n" + brief }] }],
+        generationConfig: { responseMimeType: "application/json", responseSchema: schema(), temperature: 0.3 }
+      })
+    });
+    if (!r.ok) { res.status(200).json({ ok: false, reason: "api-" + r.status }); return; }
+    const data = await r.json();
+    const cand = data.candidates && data.candidates[0];
+    const text = cand && cand.content && cand.content.parts && cand.content.parts[0] && cand.content.parts[0].text;
+    if (!text) { res.status(200).json({ ok: false, reason: "no-output" }); return; }
+    let plan;
+    try { plan = JSON.parse(text); } catch (e) { res.status(200).json({ ok: false, reason: "parse" }); return; }
+    res.status(200).json({ ok: true, plan: plan, model: MODEL });
+  } catch (e) {
+    res.status(200).json({ ok: false, reason: "error" });
+  }
+};
