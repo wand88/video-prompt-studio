@@ -258,11 +258,23 @@ select:focus{outline:none;border-color:var(--teal)}
 .nv-warn .nvw-actions{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}
 .nv-warn .nvw-actions .btn{padding:11px 14px;font-size:13px;flex:1}
 .nv-banner li.warn:before{content:"⚠";color:var(--amber)}
+.nv-banner.degraded{border-color:rgba(232,179,102,.5);background:linear-gradient(180deg,rgba(232,179,102,.12),rgba(232,179,102,.04))}
+.nv-banner.degraded h3{color:var(--amber-soft)}
+.nv-banner.degraded li:before{content:"•";color:var(--amber)}
 .nv-load{display:none;align-items:center;gap:10px;margin-top:14px;padding:13px 16px;border-radius:12px;
   background:rgba(126,107,201,.08);border:1px solid rgba(126,107,201,.3);color:var(--teal-soft);font-size:13px;font-weight:600}
 .nv-spin{width:16px;height:16px;border-radius:50%;border:2px solid rgba(179,166,230,.3);border-top-color:var(--teal-soft);animation:nvspin .7s linear infinite;flex:none}
 @keyframes nvspin{to{transform:rotate(360deg)}}
 .nv-aihint{font-size:11px;color:var(--ink-dim);line-height:1.55;margin-top:10px}
+.ai-check{background:none;border:none;color:var(--teal-soft);font-size:11px;font-weight:700;cursor:pointer;padding:2px 4px;margin-left:4px}
+.ai-check:hover{text-decoration:underline}
+.ai-check:disabled{opacity:.6;cursor:default}
+.ai-stat{margin-top:10px;padding:12px 14px;border-radius:11px;font-size:12px;line-height:1.6;border:1px solid var(--line);background:var(--panel-2);color:var(--ink-soft)}
+.ai-stat b{display:block;margin-bottom:3px;font-size:12.5px}
+.ai-stat.ok{border-color:rgba(86,201,138,.4);background:rgba(86,201,138,.08)}
+.ai-stat.ok b{color:var(--green)}
+.ai-stat.bad{border-color:rgba(224,129,120,.4);background:rgba(224,129,120,.08)}
+.ai-stat.bad b{color:var(--red)}
 
 /* ===== TEMPLATES (predlošci) ===== */
 .tpl-wrap{margin-top:22px;padding-top:18px;border-top:1px solid var(--line-soft);text-align:left}
@@ -405,7 +417,9 @@ footer{text-align:center;font-family:"JetBrains Mono",monospace;font-size:10.5px
     <div id="nvWarn"></div>
     <div id="nvLoad" class="nv-load"><span class="nv-spin"></span> AI analizira tvoj brief i popunjava sve po Pravilniku…</div>
     <div class="phase-nav"><button class="btn btn-primary" id="nvGo" onclick="analyzeBrief()">✨ Analiziraj brief i popuni sve →</button></div>
-    <div class="nv-aihint">Analizu radi Google Gemini (AI) na serveru. Ako AI nije dostupan, alat automatski koristi ugrađeni parser — u oba slučaja sve možeš da doteraš posle.</div>
+    <div class="nv-aihint">Analizu radi Google Gemini (AI) na serveru. Ako AI nije dostupan, alat automatski koristi ugrađeni parser — u oba slučaja sve možeš da doteraš posle.
+      <button class="ai-check" onclick="checkAI(this)">🔌 Proveri AI vezu</button></div>
+    <div id="aiStatus"></div>
   </div>
 </div>
 
@@ -614,7 +628,7 @@ const state={
   lighting:"",style:"",palette:"",mood:"",texture:"",
   ambient:"",sfx:"",music:"",dialogue:"",lipsync:false,transition:"",startFrame:"",endFrame:"",
   model:"veo", refImg1:"",refImg2:"",refVideo:"",refAudio:"", resolution:"1080p",fps:"24fps cinematic",
-  shots:[]
+  shots:[], rawBrief:""
 };
 let activeTab="master"; // master | short | model
 let phase=0;
@@ -822,6 +836,10 @@ function applyTemplate(key){
 }
 
 /* ===================== REŽIM ZA POČETNIKE — analiza opisnog briefa po Pravilniku ===================== */
+// Reči koje označavaju da je subjekat PROIZVOD (koristi se i za proveru „šta je u kadru" i za izbor kinematografije)
+const PRODUCT_WORDS=['proizvod','pakovanje','uređaj','uredjaj','aplikacij','softver','flaš','flas','boca','sat ','telefon','laptop','kozmetik','hrana','piće','pice',
+  'burger','sendvič','sendvic','pica','pizza','hamburger','čizburger','cizburger','krofn','kolač','kolac','torta','kafa','sok','pivo','vino','čokolad','cokolad',
+  'slatkiš','slatkis','obrok','meni','jelo','patike','majic','odeć','odec','nakit','parfem','automobil','auto ','kutij','ambalaž','ambalaz'];
 const nvState={platform:"",duration:"",speech:""};
 function renderNoviceChips(){
   const mk=(id,opts,key)=>{const el=document.getElementById(id);
@@ -844,15 +862,55 @@ function showNvWarn(missing){
 }
 function hideNvWarn(){document.getElementById('nvWarn').innerHTML='';}
 
-/* ===== AI ANALIZA (Claude preko /api/analyze) sa fallback-om na lokalni parser ===== */
+/* Dijagnostika AI veze — pokazuje tačan razlog zašto Gemini (ne) radi */
+async function checkAI(btn){
+  const box=document.getElementById('aiStatus');if(!box)return;
+  const o=btn?btn.textContent:'';if(btn){btn.disabled=true;btn.textContent='Proveravam…';}
+  box.innerHTML='<div class="ai-stat">⏳ Proveravam vezu sa AI servisom…</div>';
+  try{
+    const r=await fetch('/api/analyze');
+    const ct=r.headers.get('content-type')||'';
+    if(!ct.includes('json')){box.innerHTML=aiStatHTML(false,'Backend nije aktivan',
+      'Otvorena je samo HTML stranica bez servera (lokalni fajl ili hosting bez /api ruta). AI analiza radi tek kad je aplikacija na Vercelu.');return;}
+    const d=await r.json();
+    if(d.status==='ok'){box.innerHTML=aiStatHTML(true,'AI veza radi ✓',
+      'Model: '+escp(d.model)+' · ključ podešen ('+escp(d.keyPrefix)+'…, '+d.keyLength+' znakova)'
+      +(d.authMethod?' · autentifikacija: '+escp(d.authMethod):'')+'. Analiza briefa koristi pravi AI.');}
+    else if(d.status==='no-key'){box.innerHTML=aiStatHTML(false,'Ključ nije podešen',escp(d.hint||''));}
+    else{
+      box.innerHTML=aiStatHTML(false,'AI ne radi'+(d.httpStatus?' (HTTP '+d.httpStatus+')':''),
+        escp(d.hint||'')+(d.detail?'<br><span style="opacity:.75">'+escp(d.detail)+'</span>':'')
+        +(d.keyPrefix?'<br><span style="opacity:.6">Ključ počinje sa „'+escp(d.keyPrefix)+'…“ ('+d.keyLength+' znakova) — podržani su i stari „AIza“ i novi „AQ.“ format.</span>':''));
+    }
+  }catch(e){box.innerHTML=aiStatHTML(false,'Backend nije dostupan','Nije moguće pozvati /api/analyze sa ove adrese.');}
+  finally{if(btn){btn.disabled=false;btn.textContent=o;}}
+}
+function aiStatHTML(ok,title,body){
+  return `<div class="ai-stat ${ok?'ok':'bad'}"><b>${ok?'✅':'❌'} ${escp(title)}</b><div>${body}</div></div>`;
+}
+
+/* ===== AI ANALIZA (Google Gemini preko /api/analyze) sa fallback-om na lokalni parser ===== */
 let nvBusy=false;
+let AI_FAIL=null;      // zašto AI nije radio (prikazuje se korisniku)
+let LAST_BRIEF='';     // originalni opis korisnika — koristi ga i fallback parser
 function setNvBusy(on){nvBusy=on;const b=document.getElementById('nvGo');const l=document.getElementById('nvLoad');
   if(b)b.disabled=on;if(l)l.style.display=on?'flex':'none';}
+function failText(reason,detail){
+  if(!reason)return'AI nije bio dostupan';
+  if(reason==='no-key')return'AI ključ nije podešen na serveru (GEMINI_API_KEY)';
+  if(reason==='offline')return'Aplikacija nije hostovana sa AI backendom (lokalni fajl ili nema /api rute)';
+  if(/^api-40[013]$/.test(reason))return'Google je odbio AI ključ'+(detail?' — '+detail:'');
+  if(reason==='api-429')return'Prekoračen besplatni limit Gemini-ja — pokušaj kasnije';
+  if(/^api-/.test(reason))return'Google API greška ('+reason.replace('api-','')+')'+(detail?' — '+detail:'');
+  if(reason==='parse'||reason==='no-output')return'AI je vratio odgovor koji nije mogao da se pročita';
+  return'AI nije bio dostupan ('+reason+')';
+}
 async function analyzeBrief(force){
   if(nvBusy)return;
   const raw=(document.getElementById('nvText').value||'').trim();
   if(raw.length<25){hideNvWarn();document.getElementById('nvErr').textContent="Opiši malo detaljnije (bar par rečenica) — što bolji opis, to bolji prompt.";return;}
   document.getElementById('nvErr').textContent="";hideNvWarn();
+  LAST_BRIEF=raw;AI_FAIL=null;
   // Ako korisnik forsira „Nastavi sa standardnim", idi pravo na lokalni parser.
   if(force){analyzeBriefLocal(true);return;}
   setNvBusy(true);
@@ -860,7 +918,8 @@ async function analyzeBrief(force){
     const resp=await fetch('/api/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({brief:raw})});
     const data=await resp.json();
     if(data&&data.ok&&data.plan){applyPlan(data.plan);return;}
-  }catch(e){/* mreža/backend nedostupan — padamo na lokalni parser */}
+    AI_FAIL=failText(data&&data.reason,data&&data.detail);
+  }catch(e){AI_FAIL=failText('offline');}
   finally{setNvBusy(false);}
   // Fallback: lokalni keyword parser (radi i bez backenda)
   analyzeBriefLocal(force);
@@ -880,6 +939,7 @@ function applyPlan(p){
   state.startFrame=keep(p.startFrame,'');state.endFrame=keep(p.endFrame,'');
   state.model=keep(p.model,'veo');state.resolution=keep(p.resolution,'1080p');state.fps='24fps cinematic';
   state.multishot=!!p.multishot;state.shots=state.multishot?autoShots():[];
+  state.rawBrief='';  // AI je razumeo opis — nema potrebe dodavati ga doslovno u prompt
   const R=[];R.push('🤖 Analizirano pravim AI modelom (Google Gemini), ne keyword parserom.');
   (p.reasons||[]).forEach(r=>R.push(r));
   (p.warnings||[]).forEach(w=>R.push('⚠ '+String(w).replace(/^Pretpostavljeno:\s*/i,'')));
@@ -900,7 +960,7 @@ function analyzeBriefLocal(force){
   // ——— Provera kvaliteta briefa: šta alat NE može da prepozna? ———
   const platHit=!!nvState.platform||has('tiktok','reels','rils','instagram','insta','linkedin','youtube','jutjub','sajt','website','web stran','landing','konferencij','led ekran','bina');
   const durHit=!!nvState.duration||/(\d{1,2})\s*(s\b|sec|sek)/.test(t);
-  const subjHit=has('proizvod','pakovanje','uređaj','uredjaj','aplikacij','softver','usluga','uslugu','direktor','lider','menadžer','menadzer','zaposlen','vlasni','osoba','žena','zena','muškarac','muskarac','voditelj','prezenter','kolega','koleginica','tim ');
+  const subjHit=has(...PRODUCT_WORDS,'usluga','uslugu','direktor','lider','menadžer','menadzer','zaposlen','vlasni','osoba','žena','zena','muškarac','muskarac','voditelj','prezenter','kolega','koleginica','tim ');
   const envHit=has('kancelarij','office','studi','grad','ulic','urban','priroda','napolju','park','planin','more','fabrik','pogon','prodavnic','shop','konferencij','sala','bina','dom','stan','kuć','kuc','enterijer','eksterijer','podlo','pozadin');
   const speechHit=!!nvState.speech||has('kaže','kaze','govori','izgovara','voiceover','naracij','obraća se','obraca se','bez govora','niko ne govori','bez dijaloga');
   const goalHit=has('lansir','launch','najavlj','predstavljamo','novi proizvod','novu uslugu','nova usluga','explainer','kako radi','objasn','eduka','savet','tutorijal','znanje','događaj','dogadjaj','konferencij','event','sajam','filmsk','kinematograf','cinematic','brend','awareness','prepoznatljiv');
@@ -948,7 +1008,7 @@ function analyzeBriefLocal(force){
   state.goal=goal;R.push(goalHit?`Cilj: ${goal} (prepoznato iz opisa)`:`⚠ Cilj nije jasan iz opisa — standardno ${goal}`);
 
   // Subjekat: proizvod ili osoba
-  const isProduct=has('proizvod','pakovanje','uređaj','uredjaj','aplikacij','softver','flaš','flas','boca','sat ','telefon','laptop','kozmetik','hrana','piće','pice')&&!has('direktor','osoba');
+  const isProduct=has(...PRODUCT_WORDS)&&!has('direktor','osoba');
   const isPerson=has('direktor','lider','menadžer','menadzer','zaposlen','vlasni','osoba','žena','zena','muškarac','muskarac','voditelj','prezenter','kolega','koleginica','tim ');
 
   // Govor / dijalog
@@ -1040,6 +1100,12 @@ function analyzeBriefLocal(force){
   const rec=recommendModel();state.model=rec.key;
   R.push(`Model: ${D.models[rec.key].name} — ${rec.reasons[0]||'preporuka po kompleksnosti'} (§5)`);
 
+  // Originalni opis se UVEK zadržava i ubacuje u prompt — da se korisnikova ideja
+  // (brend, grad, konkretan koncept) ne izgubi kad ga parser ne prepozna.
+  state.rawBrief=raw;
+  R.unshift('⚠ Popunjeno ugrađenim parserom, BEZ prave AI analize'+(AI_FAIL?' — '+AI_FAIL:'')+'. Parser radi po ključnim rečima i ne razume konkretne brendove, gradove ni neobične ideje — obavezno proveri korake 1–4.');
+  R.push('Tvoj originalni opis je doslovno ubačen u prompt (sekcija „ORIGINAL REQUEST") da se ništa ne izgubi.');
+
   nvSummary=R;maxReached=4;phase=4;activeTab='model';
   bump('briefs');
   document.getElementById('novice').style.display='none';
@@ -1069,10 +1135,17 @@ function renderPhase(){
   else if(phase===4) body=phaseModel();
 
   const isLast=phase===PHASES.length-1;
-  const banner=nvSummary?`<div class="nv-banner"><button class="nvb-close" title="Zatvori" onclick="nvSummary=null;renderPhase()">×</button>
-    <h3>✨ Alat je popunio sve korake iz tvog opisa</h3>
-    <div style="font-size:12px;color:var(--ink-soft)">Prompt se već vidi desno. Svi koraci su otključani — pregledaj i slobodno izmeni bilo šta.</div>
-    <ul>${nvSummary.map(r=>r.startsWith('⚠')?`<li class="warn">${escp(r.replace(/^⚠ /,''))}</li>`:`<li>${escp(r)}</li>`).join('')}</ul></div>`:'';
+  const noAI=!!(nvSummary&&nvSummary.length&&/BEZ prave AI analize/.test(nvSummary[0]));
+  const banner=nvSummary?`<div class="nv-banner${noAI?' degraded':''}"><button class="nvb-close" title="Zatvori" onclick="nvSummary=null;renderPhase()">×</button>
+    <h3>${noAI?'⚠ Popunjeno bez AI analize — obavezno proveri korake':'✨ Alat je popunio sve korake iz tvog opisa'}</h3>
+    <div style="font-size:12px;color:var(--ink-soft)">${noAI
+      ?'Ugrađeni parser radi po ključnim rečima i ne razume brendove, gradove ni neobične ideje. Prođi kroz korake i ispravi šta ne valja — naročito <b>korak 2 (scena i subjekat)</b>.'
+      :'Prompt se već vidi desno. Svi koraci su otključani — pregledaj i slobodno izmeni bilo šta.'}</div>
+    <ul>${nvSummary.map(r=>r.startsWith('⚠')?`<li class="warn">${escp(r.replace(/^⚠ /,''))}</li>`:`<li>${escp(r)}</li>`).join('')}</ul>
+    <div class="nvb-actions">
+      <button class="btn btn-ghost" onclick="gotoPhase(0)">← Pregledaj sve od koraka 1</button>
+      <button class="btn ${noAI?'btn-primary':'btn-ghost'}" onclick="gotoPhase(1)">✏️ Ispravi scenu i subjekat (korak 2)</button>
+    </div></div>`:'';
   stage().innerHTML=banner+`<div class="phase-card">
     <div class="phase-kicker">${p.k}</div>
     <div class="phase-title">${p.t}</div>
@@ -1091,6 +1164,12 @@ function renderPhase(){
 
   const nb=$('next'); if(nb) nb.addEventListener('click',()=>{phase++;maxReached=Math.max(maxReached,phase);renderRail();renderPhase();renderPreview();window.scrollTo({top:0,behavior:'smooth'});});
   const bk=$('back'); if(bk) bk.addEventListener('click',()=>{phase--;renderRail();renderPhase();renderPreview();window.scrollTo({top:0,behavior:'smooth'});});
+}
+/* Skok na bilo koji korak (iz bannera posle analize) */
+function gotoPhase(i){
+  phase=Math.max(0,Math.min(PHASES.length-1,i));
+  maxReached=Math.max(maxReached,phase);
+  renderRail();renderPhase();renderPreview();window.scrollTo({top:0,behavior:'smooth'});
 }
 
 function txt(field,ph,area){
@@ -1333,10 +1412,18 @@ function v(field,ph){const x=state[field];return (x&&String(x).trim())?String(x)
 function aspectFmt(){return state.aspect||'[aspect]';}
 function styleGenre(){const s=D.styles.find(o=>o.p===state.style);return s?s.l.toLowerCase():'cinematic';}
 
+/* Originalni opis korisnika — ubacuje se u prompt kad je korišćen ugrađeni parser,
+   da se konkretni brendovi, gradovi i ideje ne izgube u generičkim frazama. */
+function rawBriefBlock(){
+  const rb=(state.rawBrief||'').trim();
+  if(!rb)return[];
+  return [`ORIGINAL REQUEST (verbatim from the requester — honor every specific brand, place and idea mentioned here; it overrides any generic wording below):`,rb,''];
+}
 function buildMaster(){
   if(state.multishot) return buildMasterMulti();
   return [
     `Create a ${v('duration','trajanje')}-second ${aspectFmt()} ${styleGenre()} video.`,'',
+    ...rawBriefBlock(),
     `SCENE: ${v('scene','opiši scenu')}`,'',
     `SUBJECT: ${v('subject','opiši subjekat')} Maintain subject consistency across the entire video.`,'',
     `ACTION: ${v('action','opiši akciju')} The motion should be physically realistic, smooth and intentional.`,'',
@@ -1369,6 +1456,7 @@ function buildMasterMulti(){
   const shots=state.shots.length?state.shots:defaultShots();
   const lines=[
     `Create a ${v('duration','trajanje')}-second ${aspectFmt()} multi-shot cinematic video with native audio.`,'',
+    ...rawBriefBlock(),
     `GLOBAL DIRECTION:`,
     `Style: ${styleGenre()} — ${v('style','stil/grade')}.`,
     `Subject: ${v('subject','opiši subjekat')}`,
@@ -1408,6 +1496,7 @@ function buildGenericModel(key){
   const m=D.models[key]||{name:key,vendor:''};
   const lines=[
     `Create a ${v('duration','trajanje')}-second ${aspectFmt()} ${styleGenre()} video.`,'',
+    ...rawBriefBlock(),
     `SCENE: ${v('scene','opiši scenu')}`,'',
     `SUBJECT: ${v('subject','opiši subjekat')} Maintain subject consistency across the entire video.`,'',
     `ACTION: ${v('action','opiši akciju')} The motion should be physically realistic, smooth and intentional.`,'',
@@ -1425,6 +1514,7 @@ function buildVeo(){
   return [
     `[Cinematography] + [Subject] + [Action] + [Context] + [Style & Ambiance]`,'',
     `Create a ${v('duration','trajanje')}-second ${aspectFmt()} cinematic realistic video with native audio.`,'',
+    ...rawBriefBlock(),
     `Cinematography: ${v('shot','kadar')}, ${v('move','pokret')}, ${v('lens','objektiv')}, ${v('focus','fokus')}`,
     `Subject: ${v('subject','subjekat')} — maintain identity and consistency`,
     `Action: ${v('action','akcija')}`,
@@ -1445,6 +1535,7 @@ function buildSeedance(){
     `- Video 1: ${state.refVideo||'desired camera movement'}`,
     `- Audio 1: ${state.refAudio||'desired voice / music mood'}`,'',
     `Create a ${v('duration','trajanje')}-second cinematic video. Preserve the character identity from Image 1 and visual style from Image 2. Use Video 1 only as a motion/camera reference, not as content to copy.`,'',
+    ...rawBriefBlock(),
     `Scene: ${v('scene','scena')}`,
     `Subject: ${v('subject','subjekat')}`,
     `Action: ${v('action','akcija')}`,
@@ -1463,6 +1554,7 @@ function buildGemini(){
     `- Image(s): ${state.refImg1||state.refImg2||'character / product / style reference'}`,
     `- Video: ${state.refVideo||'motion / camera / timing reference'}`,
     `- Audio: ${state.refAudio||'voice / music / sound mood reference'}`,'',
+    ...rawBriefBlock(),
     `Create a ${v('duration','trajanje')}-second video that preserves:`,
     `- ${state.subject||'character/product identity'}`,
     `- scene logic`,
@@ -1481,7 +1573,7 @@ function buildGemini(){
 }
 function buildKling(){
   const shots = state.multishot && state.shots.length ? state.shots : autoShots();
-  const lines=[`Create a ${v('duration','trajanje')}-second multi-shot cinematic video with native audio.`,''];
+  const lines=[`Create a ${v('duration','trajanje')}-second multi-shot cinematic video with native audio.`,'',...rawBriefBlock()];
   shots.forEach((s,i)=>{
     const cam=[s.shot,s.move].filter(Boolean).join(', ')||'[kadar + pokret]';
     lines.push(`Shot ${i+1}, seconds ${s.start}-${s.end}: ${s.action||'[akcija]'}. Camera: ${cam}. Audio: ${s.audio||'[audio]'}.`);

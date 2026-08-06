@@ -28,8 +28,17 @@ const SYSTEM = `Ti si iskusan reditelj i AI video producent u agenciji Represent
 
 Tvoj zadatak: iz opisa izvučeš i POPUNIŠ sve parametre. Gde korisnik nije nešto naveo, izaberi profesionalno podrazumevanu vrednost primerenu cilju i platformi — i to jasno označi u "warnings" (na srpskom, počni sa "Pretpostavljeno: ...").
 
+NAJVAŽNIJE PRAVILO — NIKADA NE GUBI KONKRETNE DETALJE IZ OPISA:
+Svaki konkretan pojam koji korisnik navede MORA doslovno da se pojavi u odgovarajućem polju. To uključuje:
+- Brendove i proizvode: "Burger King Whopper" ostaje "a giant Burger King Whopper burger", NE "the featured product".
+- Gradove, zemlje i lokacije: "Beograd na vodi" ostaje "Belgrade Waterfront (Beograd na vodi) in Belgrade, Serbia", NE "a modern city".
+- Poznate objekte i orijentire: zadrži ih imenom (npr. Hram Svetog Save, Kalemegdan, Ada Ciganlija).
+- Neobične ideje i vizuelne koncepte: "levitira kao NLO" ostaje "levitating and hovering like a UFO", NE "the product rotates".
+- Osobe po funkciji, boje, brojeve, rekvizite — sve doslovno prenesi.
+Ako izmisliš generički opis umesto onoga što je korisnik tražio, odgovor je POGREŠAN. Bolje je zadržati korisnikovu ideju nego napisati "lepši" generički prompt.
+
 Pravila:
-- Tekstualna polja na engleskom (scene, subject, action, ambient, sfx, music, startFrame, endFrame) piši kao konkretne, filmične prompt fraze — to ide direktno u AI video model.
+- Tekstualna polja na engleskom (scene, subject, action, ambient, sfx, music, startFrame, endFrame) piši kao konkretne, filmične prompt fraze — to ide direktno u AI video model. Strana vlastita imena (brendovi, gradovi, orijentiri) ostavi u originalu.
 - "dialogue" popuni SAMO ako u opisu postoji navodnik ili je jasno da neko govori; upiši tačnu rečenicu (na jeziku iz opisa). Inače prazan string.
 - "message" (ključna poruka) je jedna rečenica na srpskom koju gledalac treba da zapamti.
 - Format bira platformu: TikTok/Instagram Reels → 9:16; ostalo → 16:9 (osim ako opis izričito traži drugačije).
@@ -59,9 +68,57 @@ function schema() {
   };
 }
 
+// Google podržava dva formata ključa:
+//   • stari "AIza…" (Standard key) — šalje se kao x-goog-api-key
+//   • novi  "AQ.…"  (Auth key, od 2026.) — takođe x-goog-api-key, ali neki endpointi traže Bearer
+// Zato pokušavamo oba načina i koristimo onaj koji prođe — radi sa oba formata ključa.
+async function callGemini(key, body) {
+  const url = "https://generativelanguage.googleapis.com/v1beta/models/" + MODEL + ":generateContent";
+  const attempts = [
+    { how: "x-goog-api-key", headers: { "content-type": "application/json", "x-goog-api-key": key } },
+    { how: "bearer", headers: { "content-type": "application/json", Authorization: "Bearer " + key } }
+  ];
+  let last = null;
+  for (const a of attempts) {
+    try {
+      const r = await fetch(url, { method: "POST", headers: a.headers, body: JSON.stringify(body) });
+      if (r.ok) return { ok: true, res: r, how: a.how };
+      let detail = ""; try { const j = await r.json(); detail = (j.error && j.error.message) || ""; } catch (e) {}
+      last = { ok: false, status: r.status, detail: detail, how: a.how };
+      // Ponovi drugim načinom samo ako je problem autentifikacija; ostale greške ne treba retryovati.
+      if (r.status !== 401 && r.status !== 403) break;
+    } catch (e) { last = { ok: false, status: 0, detail: "network", how: a.how }; }
+  }
+  return last || { ok: false, status: 0, detail: "unknown", how: null };
+}
+
 module.exports = async (req, res) => {
-  if (req.method !== "POST") { res.status(405).json({ ok: false, reason: "method" }); return; }
   const key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+
+  // GET /api/analyze — dijagnostika: da li je ključ podešen i da li Google odgovara.
+  // Ne otkriva ključ (vraća samo prva 4 znaka i dužinu) — služi za dugme „Proveri AI vezu".
+  if (req.method === "GET") {
+    const info = { ok: true, hasKey: !!key, model: MODEL,
+      keyPrefix: key ? String(key).slice(0, 4) : null, keyLength: key ? String(key).length : 0 };
+    if (!key) { info.status = "no-key"; info.hint = "Dodaj GEMINI_API_KEY u Vercel → Settings → Environment Variables, pa uradi Redeploy."; res.status(200).json(info); return; }
+    try {
+      const out = await callGemini(key, { contents: [{ role: "user", parts: [{ text: "ping" }] }], generationConfig: { maxOutputTokens: 1 } });
+      info.authMethod = out.how;
+      if (out.ok) { info.status = "ok"; info.httpStatus = 200; info.hint = "AI veza radi (autentifikacija: " + out.how + ")."; }
+      else {
+        info.status = "api-error"; info.httpStatus = out.status; info.detail = String(out.detail || "").slice(0, 300);
+        info.hint = (out.status === 400 || out.status === 401 || out.status === 403)
+          ? "Ključ je odbijen. Proveri da je kopiran ceo ključ, da je za projekat sa uključenim Generative Language API i da nema ograničenja (restrictions) koja blokiraju pozive sa servera."
+          : (out.status === 429 ? "Prekoračen besplatni limit — pokušaj kasnije."
+          : (out.status === 404 ? "Model „" + MODEL + "“ nije dostupan za ovaj ključ — probaj drugi preko ANALYZE_MODEL (npr. gemini-2.5-flash)."
+          : "Google je vratio grešku " + out.status + "."));
+      }
+    } catch (e) { info.status = "network-error"; info.hint = "Server ne može da dosegne Google API."; }
+    res.setHeader("Cache-Control", "no-store");
+    res.status(200).json(info); return;
+  }
+
+  if (req.method !== "POST") { res.status(405).json({ ok: false, reason: "method" }); return; }
   if (!key) { res.status(200).json({ ok: false, reason: "no-key" }); return; }
   try {
     let body = req.body;
@@ -69,18 +126,15 @@ module.exports = async (req, res) => {
     const brief = String((body && body.brief) || "").slice(0, 4000).trim();
     if (brief.length < 20) { res.status(400).json({ ok: false, reason: "short" }); return; }
 
-    const url = "https://generativelanguage.googleapis.com/v1beta/models/" + MODEL + ":generateContent";
-    const r = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-goog-api-key": key },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM }] },
-        contents: [{ role: "user", parts: [{ text: "Opisni brief zaposlenog:\n\n" + brief }] }],
-        generationConfig: { responseMimeType: "application/json", responseSchema: schema(), temperature: 0.3 }
-      })
+    const out = await callGemini(key, {
+      systemInstruction: { parts: [{ text: SYSTEM }] },
+      contents: [{ role: "user", parts: [{ text: "Opisni brief zaposlenog:\n\n" + brief }] }],
+      generationConfig: { responseMimeType: "application/json", responseSchema: schema(), temperature: 0.3 }
     });
-    if (!r.ok) { res.status(200).json({ ok: false, reason: "api-" + r.status }); return; }
-    const data = await r.json();
+    if (!out.ok) {
+      res.status(200).json({ ok: false, reason: "api-" + out.status, detail: String(out.detail || "").slice(0, 200) }); return;
+    }
+    const data = await out.res.json();
     const cand = data.candidates && data.candidates[0];
     const text = cand && cand.content && cand.content.parts && cand.content.parts[0] && cand.content.parts[0].text;
     if (!text) { res.status(200).json({ ok: false, reason: "no-output" }); return; }
