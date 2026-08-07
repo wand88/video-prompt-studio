@@ -874,8 +874,9 @@ async function checkAI(btn){
       'Otvorena je samo HTML stranica bez servera (lokalni fajl ili hosting bez /api ruta). AI analiza radi tek kad je aplikacija na Vercelu.');return;}
     const d=await r.json();
     if(d.status==='ok'){box.innerHTML=aiStatHTML(true,'AI veza radi ✓',
-      'Model: '+escp(d.model)+' · ključ podešen ('+escp(d.keyPrefix)+'…, '+d.keyLength+' znakova)'
-      +(d.authMethod?' · autentifikacija: '+escp(d.authMethod):'')+'. Analiza briefa koristi pravi AI.');}
+      'Model: <b>'+escp(d.usedModel||d.model)+'</b> · ključ podešen ('+escp(d.keyPrefix)+'…, '+d.keyLength+' znakova)'
+      +(d.authMethod?' · autentifikacija: '+escp(d.authMethod):'')+'. Analiza briefa koristi pravi AI.'
+      +(d.tried&&d.tried.length>1?'<br><span style="opacity:.7">Probani modeli: '+escp(d.tried.join(', '))+'</span>':''));}
     else if(d.status==='no-key'){box.innerHTML=aiStatHTML(false,'Ključ nije podešen',escp(d.hint||''));}
     else{
       box.innerHTML=aiStatHTML(false,'AI ne radi'+(d.httpStatus?' (HTTP '+d.httpStatus+')':''),
