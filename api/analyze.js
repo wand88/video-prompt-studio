@@ -4,6 +4,11 @@
 // vraća ok:false i front-end pada nazad na lokalni keyword parser — ništa se ne ruši.
 
 const MODEL = process.env.ANALYZE_MODEL || "gemini-2.0-flash";
+// Ako model vrati 429 (nema kvote) ili 404 (nedostupan), probamo sledeći sa liste.
+// Google je 2026. drastično smanjio free kvote, a novi "AQ." ključevi ponekad dobiju
+// limit 0 na pojedinim modelima — pa isti ključ zna da radi na drugom modelu.
+const MODEL_CHAIN = [MODEL, "gemini-2.5-flash", "gemini-flash-latest", "gemini-2.0-flash-lite", "gemini-2.0-flash"]
+  .filter((m, i, a) => m && a.indexOf(m) === i);
 
 // Dozvoljene vrednosti (moraju se poklapati sa D u index.html)
 const GOALS = ["Brend awareness", "Lansiranje proizvoda", "Edukativni reel", "Kinematografska scena", "Promo događaja", "Explainer"];
@@ -72,8 +77,8 @@ function schema() {
 //   • stari "AIza…" (Standard key) — šalje se kao x-goog-api-key
 //   • novi  "AQ.…"  (Auth key, od 2026.) — takođe x-goog-api-key, ali neki endpointi traže Bearer
 // Zato pokušavamo oba načina i koristimo onaj koji prođe — radi sa oba formata ključa.
-async function callGemini(key, body) {
-  const url = "https://generativelanguage.googleapis.com/v1beta/models/" + MODEL + ":generateContent";
+async function callOneModel(key, model, body) {
+  const url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent";
   const attempts = [
     { how: "x-goog-api-key", headers: { "content-type": "application/json", "x-goog-api-key": key } },
     { how: "bearer", headers: { "content-type": "application/json", Authorization: "Bearer " + key } }
@@ -82,14 +87,29 @@ async function callGemini(key, body) {
   for (const a of attempts) {
     try {
       const r = await fetch(url, { method: "POST", headers: a.headers, body: JSON.stringify(body) });
-      if (r.ok) return { ok: true, res: r, how: a.how };
+      if (r.ok) return { ok: true, res: r, how: a.how, model: model };
       let detail = ""; try { const j = await r.json(); detail = (j.error && j.error.message) || ""; } catch (e) {}
-      last = { ok: false, status: r.status, detail: detail, how: a.how };
+      last = { ok: false, status: r.status, detail: detail, how: a.how, model: model };
       // Ponovi drugim načinom samo ako je problem autentifikacija; ostale greške ne treba retryovati.
       if (r.status !== 401 && r.status !== 403) break;
-    } catch (e) { last = { ok: false, status: 0, detail: "network", how: a.how }; }
+    } catch (e) { last = { ok: false, status: 0, detail: "network", how: a.how, model: model }; }
   }
-  return last || { ok: false, status: 0, detail: "unknown", how: null };
+  return last || { ok: false, status: 0, detail: "unknown", how: null, model: model };
+}
+
+// Prolazi kroz listu modela dok ne nađe onaj koji radi (429 = nema kvote, 404 = nedostupan).
+// Greške koje se neće popraviti promenom modela (401/403 = ključ odbijen) prekidaju odmah.
+async function callGemini(key, body) {
+  let last = null; const tried = [];
+  for (const m of MODEL_CHAIN) {
+    const out = await callOneModel(key, m, body);
+    tried.push(m + ":" + (out.ok ? "ok" : out.status));
+    if (out.ok) { out.tried = tried; return out; }
+    last = out;
+    if (out.status !== 429 && out.status !== 404) break;
+  }
+  if (last) last.tried = tried;
+  return last || { ok: false, status: 0, detail: "unknown", how: null, tried: tried };
 }
 
 module.exports = async (req, res) => {
@@ -103,14 +123,15 @@ module.exports = async (req, res) => {
     if (!key) { info.status = "no-key"; info.hint = "Dodaj GEMINI_API_KEY u Vercel → Settings → Environment Variables, pa uradi Redeploy."; res.status(200).json(info); return; }
     try {
       const out = await callGemini(key, { contents: [{ role: "user", parts: [{ text: "ping" }] }], generationConfig: { maxOutputTokens: 1 } });
-      info.authMethod = out.how;
-      if (out.ok) { info.status = "ok"; info.httpStatus = 200; info.hint = "AI veza radi (autentifikacija: " + out.how + ")."; }
+      info.authMethod = out.how; info.tried = out.tried; info.usedModel = out.model;
+      if (out.ok) { info.status = "ok"; info.httpStatus = 200; info.hint = "AI veza radi (model: " + out.model + ", autentifikacija: " + out.how + ")."; }
       else {
         info.status = "api-error"; info.httpStatus = out.status; info.detail = String(out.detail || "").slice(0, 300);
         info.hint = (out.status === 400 || out.status === 401 || out.status === 403)
           ? "Ključ je odbijen. Proveri da je kopiran ceo ključ, da je za projekat sa uključenim Generative Language API i da nema ograničenja (restrictions) koja blokiraju pozive sa servera."
-          : (out.status === 429 ? "Prekoračen besplatni limit — pokušaj kasnije."
-          : (out.status === 404 ? "Model „" + MODEL + "“ nije dostupan za ovaj ključ — probaj drugi preko ANALYZE_MODEL (npr. gemini-2.5-flash)."
+          : (out.status === 429
+          ? "Nema dostupne kvote ni na jednom modelu (probani: " + (out.tried || []).join(", ") + "). Ovo NIJE tvoja greška ako nisi trošio API: Google je 2026. drastično smanjio besplatne kvote, a novi „AQ.“ ključevi ponekad dobiju limit 0 (poznat problem). Opcije: sačekaj i probaj kasnije, napravi NOVI ključ u AI Studiju, ili uključi naplatu (Billing) na Google Cloud projektu — plaćaš tek po potrošnji, a ovaj alat troši zanemarljivo."
+          : (out.status === 404 ? "Nijedan model nije dostupan ovom ključu (probani: " + (out.tried || []).join(", ") + "). Podesi ANALYZE_MODEL na model koji tvoj nalog ima."
           : "Google je vratio grešku " + out.status + "."));
       }
     } catch (e) { info.status = "network-error"; info.hint = "Server ne može da dosegne Google API."; }
@@ -140,7 +161,7 @@ module.exports = async (req, res) => {
     if (!text) { res.status(200).json({ ok: false, reason: "no-output" }); return; }
     let plan;
     try { plan = JSON.parse(text); } catch (e) { res.status(200).json({ ok: false, reason: "parse" }); return; }
-    res.status(200).json({ ok: true, plan: plan, model: MODEL });
+    res.status(200).json({ ok: true, plan: plan, model: out.model || MODEL });
   } catch (e) {
     res.status(200).json({ ok: false, reason: "error" });
   }
