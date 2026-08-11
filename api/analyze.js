@@ -50,6 +50,17 @@ Pravila:
 - "multishot" = true ako je priča/sekvenca/više scena ili trajanje >= 10s.
 - Model biraj po kompleksnosti (§5): kling/klingomni za multi-shot narative i konzistentnost kroz kadrove; seedance ili happyhorse za rad iz referenci i najviši kvalitet; gemini za multimodalno/iterativno; veo za jedan realističan cinematic kadar sa zvukom (najbezbedniji, enterprise standard); runway kad je ključna precizna kontrola kamere i generativni editing; wan kao fleksibilna open opcija sa jakom kontrolom kamere. Default kad ništa posebno ne izdvaja zahtev: veo.
 - "reasons" = 6-10 kratkih stavki na srpskom koje objašnjavaju ključne odluke (cilj, platforma/format, subjekat, kinematografija, model...). "warnings" = stavke za sve što si pretpostavio.
+
+AKO SU PRILOŽENE SLIKE (moodboard / reference):
+- Pažljivo ih pogledaj i iz njih izvuci: dominantnu paletu boja, tip i pravac svetla, teksturu/grade, tip kadra i ugao, raspoloženje i opšti vizuelni pravac.
+- Ta zapažanja MORAJU da se odraze u poljima style, palette, lighting, mood, texture, shot, angle — čak i kad ih tekstualni opis ne pominje.
+- U "reasons" navedi konkretno šta si video na slikama i kako je to uticalo na izbor (npr. "Sa moodboarda: hladna plava paleta i jak rim light → cool blue + rim light").
+- Ako slike prikazuju konkretan lik, proizvod ili lokaciju koje treba zadržati, opiši ih doslovno u subject/scene i postavi inputType na "Image-to-video" (ili "Multimodal" ako ima i drugih materijala).
+- Kad postoje reference koje treba verno zadržati kroz kadrove, prednost pri izboru modela imaju "seedance" i "klingomni" (reference-driven konzistentnost) — navedi to u reasons.
+
+AKO JE PRILOŽEN SCENARIO:
+- Tretiraj ga kao obavezujući izvor radnje i redosleda kadrova; dijaloge iz njega prenesi doslovno u "dialogue".
+- Ako opisuje više scena/kadrova, postavi multishot na true.
 - Vrati ISKLJUČIVO validan JSON po zadatoj šemi, bez ikakvog dodatnog teksta.`;
 
 function schema() {
@@ -145,11 +156,27 @@ module.exports = async (req, res) => {
     let body = req.body;
     if (typeof body === "string") body = JSON.parse(body || "{}");
     const brief = String((body && body.brief) || "").slice(0, 4000).trim();
-    if (brief.length < 20) { res.status(400).json({ ok: false, reason: "short" }); return; }
+    const scenario = String((body && body.scenario) || "").slice(0, 20000).trim();
+    // Moodboard slike: max 3, samo image/*, ~7MB base64 ukupno (Vercel limit tela zahteva)
+    let images = Array.isArray(body && body.images) ? body.images.slice(0, 3) : [];
+    images = images.filter(im => im && typeof im.data === "string" && /^image\/(jpeg|png|webp|gif)$/.test(String(im.mimeType || "")));
+    let budget = 7000000;
+    images = images.filter(im => { budget -= im.data.length; return budget > 0; });
+
+    // Brief može biti kratak ako je priložen scenario ili moodboard — materijal nosi kontekst.
+    if (brief.length < 20 && !scenario && !images.length) { res.status(400).json({ ok: false, reason: "short" }); return; }
+
+    const parts = [];
+    parts.push({ text: brief ? "Opisni brief zaposlenog:\n\n" + brief : "Zaposleni nije napisao opis — koristi priložene materijale." });
+    if (scenario) parts.push({ text: "\n\nPRILOŽEN SCENARIO (obavezujući izvor radnje, redosleda kadrova i dijaloga):\n\n" + scenario });
+    if (images.length) {
+      parts.push({ text: "\n\nPRILOŽENO " + images.length + " referentnih slika (moodboard). Analiziraj ih i prenesi njihov vizuelni pravac — paletu, svetlo, teksturu, kadar i raspoloženje — u odgovarajuća polja:" });
+      images.forEach(im => parts.push({ inlineData: { mimeType: im.mimeType, data: im.data } }));
+    }
 
     const out = await callGemini(key, {
       systemInstruction: { parts: [{ text: SYSTEM }] },
-      contents: [{ role: "user", parts: [{ text: "Opisni brief zaposlenog:\n\n" + brief }] }],
+      contents: [{ role: "user", parts: parts }],
       generationConfig: { responseMimeType: "application/json", responseSchema: schema(), temperature: 0.3 }
     });
     if (!out.ok) {

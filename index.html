@@ -266,6 +266,27 @@ select:focus{outline:none;border-color:var(--teal)}
 .nv-spin{width:16px;height:16px;border-radius:50%;border:2px solid rgba(179,166,230,.3);border-top-color:var(--teal-soft);animation:nvspin .7s linear infinite;flex:none}
 @keyframes nvspin{to{transform:rotate(360deg)}}
 .nv-aihint{font-size:11px;color:var(--ink-dim);line-height:1.55;margin-top:10px}
+/* ===== UPLOAD (moodboard + scenario) ===== */
+.up-sec{margin-top:22px;padding-top:18px;border-top:1px solid var(--line-soft)}
+.up-head{font-size:12.5px;font-weight:700;color:var(--amber-soft);margin-bottom:12px}
+.up-head span{font-weight:500;color:var(--ink-dim)}
+.up-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:720px){.up-row{grid-template-columns:1fr}}
+.up-box{border:1px dashed var(--line);border-radius:12px;padding:14px;background:var(--panel-2)}
+.up-t{font-size:13px;font-weight:700;margin-bottom:3px}
+.up-d{font-size:11px;color:var(--ink-dim);line-height:1.5;margin-bottom:10px}
+.up-btn{cursor:pointer;font-size:12px;font-weight:700;padding:8px 14px;border-radius:9px;border:1.5px solid var(--teal);background:transparent;color:var(--teal-soft);transition:.15s}
+.up-btn:hover{background:var(--teal-tint)}
+.up-list{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.up-thumb{position:relative;width:62px;height:62px;border-radius:9px;overflow:hidden;border:1px solid var(--line)}
+.up-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.up-thumb button{position:absolute;top:2px;right:2px;width:18px;height:18px;border-radius:50%;border:none;cursor:pointer;
+  background:rgba(10,13,21,.85);color:var(--red);font-size:12px;line-height:1;display:grid;place-items:center}
+.up-file{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--ink-soft);background:#0a0d15;border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+.up-file button{background:none;border:none;color:var(--red);cursor:pointer;font-size:13px;line-height:1}
+.up-ta{width:100%;margin-top:10px;min-height:70px;font-size:12px}
+.up-note{font-size:11px;color:var(--ink-dim);margin-top:10px;line-height:1.55}
+.up-note.warn{color:var(--amber-soft)}
 .ai-check{background:none;border:none;color:var(--teal-soft);font-size:11px;font-weight:700;cursor:pointer;padding:2px 4px;margin-left:4px}
 .ai-check:hover{text-decoration:underline}
 .ai-check:disabled{opacity:.6;cursor:default}
@@ -413,6 +434,30 @@ footer{text-align:center;font-family:"JetBrains Mono",monospace;font-size:10.5px
     <div class="nv-chips" id="nvDur"></div>
     <div class="nv-q">Da li neko govori u videu?</div>
     <div class="nv-chips" id="nvSpeech"></div>
+
+    <div class="up-sec">
+      <div class="up-head">📎 Priloži materijal <span>— nije obavezno, ali daje osetno bolji rezultat</span></div>
+
+      <div class="up-row">
+        <div class="up-box">
+          <div class="up-t">🎨 Moodboard / referentne slike</div>
+          <div class="up-d">AI „vidi“ slike i iz njih izvlači stil, paletu, svetlo i tip kadra. Do 3 slike.</div>
+          <input type="file" id="nvImgs" accept="image/*" multiple hidden>
+          <button class="up-btn" onclick="document.getElementById('nvImgs').click()">Izaberi slike</button>
+          <div class="up-list" id="nvImgList"></div>
+        </div>
+
+        <div class="up-box">
+          <div class="up-t">📄 Scenario / tekst brifa</div>
+          <div class="up-d">Učitaj .txt ili .md fajl sa scenarijem, ili ga jednostavno nalepi ispod.</div>
+          <input type="file" id="nvScenFile" accept=".txt,.md,text/plain,text/markdown" hidden>
+          <button class="up-btn" onclick="document.getElementById('nvScenFile').click()">Izaberi fajl</button>
+          <div class="up-list" id="nvScenName"></div>
+          <textarea id="nvScenText" class="up-ta" placeholder="…ili nalepi scenario ovde (dijalozi, redosled kadrova, opis radnje)"></textarea>
+        </div>
+      </div>
+      <div class="up-note" id="upNote"></div>
+    </div>
     <div class="nv-err" id="nvErr"></div>
     <div id="nvWarn"></div>
     <div id="nvLoad" class="nv-load"><span class="nv-spin"></span> AI analizira tvoj brief i popunjava sve po Pravilniku…</div>
@@ -492,7 +537,7 @@ function showModeSelect(){document.getElementById('app').style.display='none';do
   document.getElementById('modeSel').style.display='block';window.scrollTo(0,0);renderTemplates();refreshLibBadge();}
 function chooseMode(m){state.expMode=m;document.getElementById('modeSel').style.display='none';
   if(m==='pro'){showApp();}
-  else{renderNoviceChips();document.getElementById('novice').style.display='block';window.scrollTo(0,0);
+  else{renderNoviceChips();wireUploads();document.getElementById('novice').style.display='block';window.scrollTo(0,0);
     const t=document.getElementById('nvText');if(t)t.focus();}}
 function backToMode(){document.getElementById('novice').style.display='none';showModeSelect();}
 function showApp(){document.getElementById('novice').style.display='none';document.getElementById('app').style.display='block';
@@ -862,6 +907,79 @@ function showNvWarn(missing){
 }
 function hideNvWarn(){document.getElementById('nvWarn').innerHTML='';}
 
+/* ===== PRILOZI: moodboard slike + scenario ===== */
+const MAX_IMGS=3, IMG_MAX_PX=1024, IMG_QUALITY=.82;
+let nvImages=[];      // [{name, mimeType, data(base64 bez prefiksa), preview(dataURL)}]
+let nvScenario='';    // tekst scenarija iz fajla
+function upNote(msg,warn){const el=document.getElementById('upNote');if(!el)return;
+  el.className='up-note'+(warn?' warn':'');el.innerHTML=msg||'';}
+// Smanjuje sliku pre slanja (Vercel ima limit veličine zahteva, a AI-ju ne treba puna rezolucija)
+function shrinkImage(file){
+  return new Promise((res,rej)=>{
+    const fr=new FileReader();
+    fr.onerror=()=>rej();
+    fr.onload=()=>{
+      const img=new Image();
+      img.onerror=()=>rej();
+      img.onload=()=>{
+        let {width:w,height:h}=img;
+        const sc=Math.min(1,IMG_MAX_PX/Math.max(w,h));
+        w=Math.round(w*sc);h=Math.round(h*sc);
+        const c=document.createElement('canvas');c.width=w;c.height=h;
+        c.getContext('2d').drawImage(img,0,0,w,h);
+        const url=c.toDataURL('image/jpeg',IMG_QUALITY);
+        res({name:file.name,mimeType:'image/jpeg',data:url.split(',')[1],preview:url});
+      };
+      img.src=fr.result;
+    };
+    fr.readAsDataURL(file);
+  });
+}
+function renderImgList(){
+  const el=document.getElementById('nvImgList');if(!el)return;
+  el.innerHTML=nvImages.map((im,i)=>`<div class="up-thumb"><img src="${im.preview}" alt="${escAttr(im.name)}"><button title="Ukloni" onclick="removeImg(${i})">×</button></div>`).join('');
+}
+function removeImg(i){nvImages.splice(i,1);renderImgList();
+  upNote(nvImages.length?nvImages.length+' slika priloženo.':'');}
+function wireUploads(){
+  const imgs=document.getElementById('nvImgs');
+  if(imgs&&!imgs.dataset.w){imgs.dataset.w='1';
+    imgs.addEventListener('change',async e=>{
+      const files=[...e.target.files];e.target.value='';
+      if(!files.length)return;
+      upNote('⏳ Obrađujem slike…');
+      for(const f of files){
+        if(nvImages.length>=MAX_IMGS){upNote('Maksimum '+MAX_IMGS+' slike — ostale su preskočene.',true);break;}
+        if(!/^image\//.test(f.type)){upNote('„'+escp(f.name)+'“ nije slika — preskočeno.',true);continue;}
+        try{nvImages.push(await shrinkImage(f));}catch(err){upNote('Nije moguće učitati „'+escp(f.name)+'“.',true);}
+      }
+      renderImgList();
+      if(nvImages.length)upNote('✓ '+nvImages.length+' slika priloženo — AI će iz njih izvući stil, paletu i tip kadra.');
+    });}
+  const sf=document.getElementById('nvScenFile');
+  if(sf&&!sf.dataset.w){sf.dataset.w='1';
+    sf.addEventListener('change',e=>{
+      const f=e.target.files[0];e.target.value='';if(!f)return;
+      if(f.size>300000){upNote('Fajl je prevelik (max ~300KB teksta).',true);return;}
+      const fr=new FileReader();
+      fr.onload=()=>{nvScenario=String(fr.result||'').slice(0,20000);
+        document.getElementById('nvScenName').innerHTML=`<div class="up-file">📄 ${escp(f.name)} <button title="Ukloni" onclick="clearScenario()">×</button></div>`;
+        upNote('✓ Scenario učitan ('+nvScenario.length+' znakova).');};
+      fr.onerror=()=>upNote('Nije moguće pročitati fajl.',true);
+      fr.readAsText(f);
+    });}
+}
+function clearScenario(){nvScenario='';document.getElementById('nvScenName').innerHTML='';upNote('');}
+function currentScenario(){
+  const pasted=(document.getElementById('nvScenText')?.value||'').trim();
+  return [nvScenario,pasted].filter(Boolean).join('\n\n').slice(0,20000);
+}
+function resetUploads(){nvImages=[];nvScenario='';
+  const l=document.getElementById('nvImgList');if(l)l.innerHTML='';
+  const n=document.getElementById('nvScenName');if(n)n.innerHTML='';
+  const t=document.getElementById('nvScenText');if(t)t.value='';
+  upNote('');}
+
 /* Dijagnostika AI veze — pokazuje tačan razlog zašto Gemini (ne) radi */
 async function checkAI(btn){
   const box=document.getElementById('aiStatus');if(!box)return;
@@ -909,23 +1027,28 @@ function failText(reason,detail){
 async function analyzeBrief(force){
   if(nvBusy)return;
   const raw=(document.getElementById('nvText').value||'').trim();
-  if(raw.length<25){hideNvWarn();document.getElementById('nvErr').textContent="Opiši malo detaljnije (bar par rečenica) — što bolji opis, to bolji prompt.";return;}
+  const scen=currentScenario();
+  // Uz priložen scenario ili moodboard dovoljan je kraći opis (materijal nosi kontekst)
+  const minLen=(scen||nvImages.length)?0:25;
+  if(raw.length<minLen&&!scen&&!nvImages.length){
+    hideNvWarn();document.getElementById('nvErr').textContent="Opiši malo detaljnije (bar par rečenica) — ili priloži scenario/moodboard.";return;}
   document.getElementById('nvErr').textContent="";hideNvWarn();
-  LAST_BRIEF=raw;AI_FAIL=null;
+  LAST_BRIEF=[raw,scen&&('SCENARIO:\n'+scen)].filter(Boolean).join('\n\n');AI_FAIL=null;
   // Ako korisnik forsira „Nastavi sa standardnim", idi pravo na lokalni parser.
   if(force){analyzeBriefLocal(true);return;}
   setNvBusy(true);
   try{
-    const resp=await fetch('/api/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({brief:raw})});
+    const resp=await fetch('/api/analyze',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({brief:raw,scenario:scen,images:nvImages.map(i=>({mimeType:i.mimeType,data:i.data}))})});
     const data=await resp.json();
-    if(data&&data.ok&&data.plan){applyPlan(data.plan);return;}
+    if(data&&data.ok&&data.plan){applyPlan(data.plan,{imgs:nvImages.length,scen:!!scen,model:data.model});return;}
     AI_FAIL=failText(data&&data.reason,data&&data.detail);
   }catch(e){AI_FAIL=failText('offline');}
   finally{setNvBusy(false);}
   // Fallback: lokalni keyword parser (radi i bez backenda)
   analyzeBriefLocal(force);
 }
-function applyPlan(p){
+function applyPlan(p,meta){
   const keep=(v,d)=>(v!==undefined&&v!==null&&v!=='')?v:d;
   state.goal=keep(p.goal,state.goal);state.platform=keep(p.platform,'LinkedIn');
   state.aspect=keep(p.aspect,'16:9');state.duration=parseInt(p.duration,10)||8;
@@ -941,7 +1064,9 @@ function applyPlan(p){
   state.model=keep(p.model,'veo');state.resolution=keep(p.resolution,'1080p');state.fps='24fps cinematic';
   state.multishot=!!p.multishot;state.shots=state.multishot?autoShots():[];
   state.rawBrief='';  // AI je razumeo opis — nema potrebe dodavati ga doslovno u prompt
-  const R=[];R.push('🤖 Analizirano pravim AI modelom (Google Gemini), ne keyword parserom.');
+  const R=[];R.push('🤖 Analizirano pravim AI modelom (Google Gemini)'+(meta&&meta.model?' · '+meta.model:'')+'.');
+  if(meta&&meta.imgs)R.push('🎨 Iskorišćeno '+meta.imgs+' priloženih slika — stil, paleta i kadar izvučeni iz moodboarda.');
+  if(meta&&meta.scen)R.push('📄 Iskorišćen priloženi scenario.');
   (p.reasons||[]).forEach(r=>R.push(r));
   (p.warnings||[]).forEach(w=>R.push('⚠ '+String(w).replace(/^Pretpostavljeno:\s*/i,'')));
   R.push('Model: '+(D.models[state.model]?D.models[state.model].name:state.model)+' (§5)');
@@ -951,8 +1076,11 @@ function applyPlan(p){
   showApp();
 }
 function analyzeBriefLocal(force){
-  const raw=(document.getElementById('nvText').value||'').trim();
-  if(raw.length<25){hideNvWarn();document.getElementById('nvErr').textContent="Opiši malo detaljnije (bar par rečenica) — što bolji opis, to bolji prompt.";return;}
+  // Parser gleda i opis i priloženi scenario — a oba završavaju doslovno u promptu.
+  const typed=(document.getElementById('nvText').value||'').trim();
+  const scen=(typeof currentScenario==='function')?currentScenario():'';
+  const raw=[typed,scen&&('SCENARIO:\n'+scen)].filter(Boolean).join('\n\n');
+  if(raw.length<25){hideNvWarn();document.getElementById('nvErr').textContent="Opiši malo detaljnije (bar par rečenica) — ili priloži scenario/moodboard.";return;}
   document.getElementById('nvErr').textContent="";
   const t=raw.toLowerCase();
   const has=(...ws)=>ws.some(w=>t.includes(w));
@@ -1105,6 +1233,9 @@ function analyzeBriefLocal(force){
   // (brend, grad, konkretan koncept) ne izgubi kad ga parser ne prepozna.
   state.rawBrief=raw;
   R.unshift('⚠ Popunjeno ugrađenim parserom, BEZ prave AI analize'+(AI_FAIL?' — '+AI_FAIL:'')+'. Parser radi po ključnim rečima i ne razume konkretne brendove, gradove ni neobične ideje — obavezno proveri korake 1–4.');
+  if(typeof nvImages!=='undefined'&&nvImages.length)
+    R.push('⚠ Priložene slike NISU analizirane — moodboard može da „pročita" samo AI. Stil i paletu podesi ručno u koraku 4.');
+  if(scen)R.push('Priloženi scenario je uključen u prompt.');
   R.push('Tvoj originalni opis je doslovno ubačen u prompt (sekcija „ORIGINAL REQUEST") da se ništa ne izgubi.');
 
   nvSummary=R;maxReached=4;phase=4;activeTab='model';
