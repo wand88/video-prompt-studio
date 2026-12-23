@@ -417,7 +417,7 @@ button.stats-btn,button.lock-btn{color:inherit}
 #toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);z-index:1200;background:#1d2333;border:1px solid var(--teal);color:var(--ink);padding:11px 18px;border-radius:11px;font-size:13px;font-weight:700;opacity:0;pointer-events:none;transition:.22s;max-width:90vw}
 #toast.on{opacity:1;transform:translate(-50%,0)}
 .up-sec.drag .up-box{border-color:var(--teal);background:var(--teal-tint)}
-@media(max-width:1040px){.preview-side{position:static;max-height:none;overflow:visible}}
+@media(max-width:1040px){.topbar .conf-badge,.topbar .author,.brand .t2,.stats-btn span{display:none}.preview-side{position:static;max-height:none;overflow:visible}}
 @media(max-width:560px){.layout{padding:16px 14px 70px}.topbar{padding:10px 12px;gap:8px}.nv-card,.mode-card{padding:24px 18px}.brand .t2{display:none}.brand .t1{font-size:13px;white-space:normal;line-height:1.2}.lint-i{flex-wrap:wrap}.pv-tab{font-size:11px;padding:9px 3px}}
 @media(prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition:none!important}}
 </style>
@@ -1696,9 +1696,10 @@ function refreshRec(){
 let CLEAN=false;
 const filled=x=>x!==undefined&&x!==null&&String(x).trim()!=='';
 const trimEnd=x=>String(x).trim().replace(/[.,;\s]+$/,'');
+const dot=x=>/[!?…]$/.test(x)?x:x+'.';
 function ln(label,parts,ph){
   const xs=(Array.isArray(parts)?parts:[parts]).filter(filled).map(trimEnd);
-  if(xs.length)return label+xs.join(', ')+'.';
+  if(xs.length)return dot(label+xs.join(', '));
   return CLEAN||!ph?null:label+'⟦'+ph+'⟧';
 }
 const doc=a=>a.filter(x=>x!==null&&x!==undefined&&x!==false).join('\n').replace(/\n{3,}/g,'\n\n').trim();
@@ -1722,7 +1723,7 @@ function shotLines(){
   return shots.map((s,i)=>{
     const cam=[s.shot,s.move].filter(filled).join(', ');
     if(!filled(s.action)&&CLEAN)return null;
-    return `Shot ${i+1} (${s.start}–${s.end}s): ${filled(s.action)?trimEnd(s.action)+'.':'⟦radnja u kadru⟧'}`+(cam?` Camera: ${cam}.`:'')+(filled(s.audio)?` Audio: ${trimEnd(s.audio)}.`:'');
+    return `Shot ${i+1} (${s.start}–${s.end}s): ${filled(s.action)?dot(trimEnd(s.action)):'⟦radnja u kadru⟧'}`+(cam?` Camera: ${cam}.`:'')+(filled(s.audio)?` Audio: ${dot(trimEnd(s.audio))}`:'');
   });
 }
 function lookLine(l){return ln(l||'Look: ',[state.style,state.palette&&state.palette+' palette',state.texture&&state.texture+' texture',state.mood&&state.mood+' mood'],'stil, paleta, ton');}
@@ -1835,6 +1836,7 @@ function lint(){
   if(words>maxW)add('bad',`Dijalog ima ${words} reči, a za ${dur} s realno staje oko ${maxW}. Govor će biti ubrzan ili odsečen.`);
   if(state.dialogue&&m.audio===false)add('bad',`${m.name} ne pravi zvuk, pa dijalog neće postojati u videu.`,'best','Izaberi bolji model');
   else if(state.dialogue&&m.audio===null)add('warn',`Za ${m.name} nije potvrđeno da pravi govor. Proveri pre nego što potrošiš kredite.`,'best','Izaberi bolji model');
+  if(!words&&/\b(speaking|speaks|talking|talks|says|saying|presenting)\b|govori|priča/i.test([state.subject,state.action,...state.shots.map(s=>s.action)].join(' ')))add('warn','Osoba u kadru govori, a rečenica nije upisana. Model će izmisliti nerazumljiv govor.','gotoTalk','Upiši rečenicu');
   const vert=state.platform==='TikTok'||state.platform==='Instagram Reels';
   if(vert&&!/9:16|4:5/.test(state.aspect))add('warn',`${state.platform} traži vertikalan format, a izabrano je ${state.aspect}.`,'aspect:9:16','Prebaci na 9:16');
   if(/YouTube|Konferencijski/.test(state.platform)&&state.aspect==='9:16')add('warn',`Za „${state.platform}“ je uobičajeno 16:9.`,'aspect:16:9','Prebaci na 16:9');
@@ -1853,6 +1855,7 @@ function lint(){
 function applyFix(f){
   const [k,...r]=f.split(':'),v=r.join(':');
   if(k==='gotoScene'){gotoPhase(1);return;}
+  if(k==='gotoTalk'){gotoPhase(3);const d=document.querySelector('[data-field="dialogue"]');if(d){d.focus();d.scrollIntoView({block:'center'});}return;}
   pushUndo();
   if(k==='dur'){state.duration=+v;retime();}
   else if(k==='aspect')state.aspect=v;
