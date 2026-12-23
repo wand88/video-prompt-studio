@@ -36,12 +36,10 @@ function geminiKey() {
   return (process.env.GEMINI_API_KEY || process.env.gemini_api_key || process.env.GOOGLE_API_KEY || "").trim();
 }
 
-async function callOne(key, model, body, ms) {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), ms);
+async function callOne(key, model, body, signal) {
   try {
     const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent", {
-      method: "POST", signal: ctl.signal,
+      method: "POST", signal,
       headers: { "content-type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify(body)
     });
@@ -49,30 +47,44 @@ async function callOne(key, model, body, ms) {
     if (r.ok) return { ok: true, status: 200, data: j, model };
     return { ok: false, status: r.status, detail: (j && j.error && j.error.message) || "", model };
   } catch (e) {
-    return { ok: false, status: e && e.name === "AbortError" ? 504 : 0, detail: e && e.name === "AbortError" ? "timeout" : "network", model };
-  } finally { clearTimeout(timer); }
+    const cut = e && e.name === "AbortError";
+    return { ok: false, status: cut ? 504 : 0, detail: cut ? "timeout" : "network", model };
+  }
 }
+
+const cooldown = new Map();               // model → do kada ide na kraj reda (upravo je zakazao)
+const HEDGE_MS = 7000;                    // posle koliko čekanja paralelno kreće sledeći model
 
 // body može biti objekat ili lista objekata (od najstrožeg ka najjednostavnijem);
 // na 400 (model ne podržava neko podešavanje) proba se sledeća, jednostavnija varijanta.
-async function callGemini(key, bodies, budgetMs) {
+// Sledeći model kreće kad prethodni padne ILI kad predugo ćuti; prvi uspešan odgovor pobeđuje.
+function callGemini(key, bodies, budgetMs) {
   const variants = Array.isArray(bodies) ? bodies : [bodies];
-  const end = Date.now() + (budgetMs || 50000);
-  const tried = []; let last = null;
-  for (const model of CHAIN) {
-    for (let i = 0; i < variants.length; i++) {
-      const left = end - Date.now();
-      if (left < 2500) return Object.assign(last || { ok: false, status: 504, detail: "timeout" }, { tried });
-      const out = await callOne(key, model, variants[i], Math.min(left, 28000));
+  const now = Date.now(), hot = m => (cooldown.get(m) || 0) > now;
+  const queue = CHAIN.filter(m => !hot(m)).concat(CHAIN.filter(hot));
+  const ctl = new AbortController(), tried = [];
+  return new Promise(resolve => {
+    let next = 0, active = 0, last = null, done = false, hedge;
+    const finish = out => {
+      if (done) return; done = true; clearTimeout(hedge); clearTimeout(limit);
+      resolve(Object.assign(out, { tried: tried.slice() })); ctl.abort();
+    };
+    const limit = setTimeout(() => finish(last && last.status !== 504 ? last : { ok: false, status: 504, detail: "timeout" }), budgetMs || 50000);
+    const start = async () => {
+      if (done || next >= queue.length) return;
+      const model = queue[next++]; active++;
+      clearTimeout(hedge); hedge = setTimeout(start, HEDGE_MS);
+      let out;
+      for (const v of variants) { out = await callOne(key, model, v, ctl.signal); if (done || out.ok || out.status !== 400) break; }
+      active--; if (done) return;
       tried.push(model + ":" + (out.ok ? "ok" : out.status));
-      if (out.ok) return Object.assign(out, { tried });
+      if (out.ok) { queue.slice(0, queue.indexOf(model)).forEach(m => cooldown.set(m, Date.now() + 300000)); cooldown.delete(model); return finish(out); }
       last = out;
-      if (out.status !== 400) break;
-    }
-    if (last.status === 401 || last.status === 403) break;          // ključ odbijen — drugi model ne pomaže
-    if (last.status === 400 && /api key/i.test(last.detail)) break;
-  }
-  return Object.assign(last || { ok: false, status: 0, detail: "unknown" }, { tried });
+      if (out.status === 401 || out.status === 403 || (out.status === 400 && /api key/i.test(out.detail))) return finish(out); // ključ odbijen
+      if (next < queue.length) start(); else if (!active) finish(last);
+    };
+    start();
+  });
 }
 
 function geminiText(data) {
